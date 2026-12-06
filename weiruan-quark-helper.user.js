@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         威软夸克助手
 // @namespace    Weiruan-Quark-Helper
-// @version      1.0.9
+// @version      1.2.0
 // @description  夸克网盘增强下载助手。支持批量下载、直链导出、aria2/IDM/cURL、下载历史、文件过滤、深色模式、快捷键操作。
 // @author       威软科技
 // @license      MIT
@@ -16,6 +16,8 @@
 // @run-at       document-end
 // @connect      drive.quark.cn
 // @homepage     https://github.com/weiruankeji2025/weiruan-quark
+// @downloadURL https://update.greasyfork.org/scripts/562508/%E5%A8%81%E8%BD%AF%E5%A4%B8%E5%85%8B%E5%8A%A9%E6%89%8B.user.js
+// @updateURL https://update.greasyfork.org/scripts/562508/%E5%A8%81%E8%BD%AF%E5%A4%B8%E5%85%8B%E5%8A%A9%E6%89%8B.meta.js
 // ==/UserScript==
 
 (function() {
@@ -31,15 +33,13 @@
         FOLDER_LIST_API: "https://drive.quark.cn/1/clouddrive/file/sort?pr=ucpro&fr=pc&uc_param_str=&pdir_fid=",
         UA: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/2.5.20 Chrome/100.0.4896.160 Electron/18.3.5.4-b478491100 Safari/537.36 Channel/pckk_other_ch",
         DEPTH: 25,
-        VERSION: "1.0.9",
+        VERSION: "1.2.0",
         DEBUG: false, // 调试模式
         HISTORY_MAX: 100,
         FOLDER_MAX_DEPTH: 5, // 文件夹递归最大深度
         FOLDER_MAX_FILES: 500, // 文件夹最大文件数
-        SHORTCUTS: {
-            DOWNLOAD: 'ctrl+d',
-            CLOSE: 'Escape'
-        }
+        REQUEST_TIMEOUT: 30000, // 网络请求超时（毫秒）
+        SCAN_CONCURRENCY: 4 // 文件夹并发扫描数
     };
 
     // ==================== 国际化 ====================
@@ -78,6 +78,7 @@
             noHistory: '暂无下载历史',
             close: '关闭',
             files: '个文件',
+            filesTab: '文件列表',
             idmTip: 'IDM UA: quark-cloud-drive/2.5.20',
             quickDownload: '快速下载',
             batchExport: '批量导出',
@@ -143,6 +144,7 @@
             noHistory: 'No download history',
             close: 'Close',
             files: 'files',
+            filesTab: 'Files',
             idmTip: 'IDM UA: quark-cloud-drive/2.5.20',
             quickDownload: 'Quick Download',
             batchExport: 'Batch Export',
@@ -269,7 +271,7 @@
                 }
             }
 
-            console.log('[威软夸克助手] 分享参数:', { pwdId, stoken: stoken ? '已获取' : '未获取' });
+            Utils.log('分享参数:', { pwdId, stoken: stoken ? '已获取' : '未获取' });
             return { pwdId, stoken };
         },
 
@@ -383,6 +385,7 @@
                     data: JSON.stringify(data),
                     responseType: 'json',
                     withCredentials: true,
+                    timeout: CONFIG.REQUEST_TIMEOUT,
                     onload: res => {
                         if (res.status === 200) {
                             resolve(res.response);
@@ -390,7 +393,8 @@
                             reject(res);
                         }
                     },
-                    onerror: err => reject(err)
+                    onerror: err => reject(err),
+                    ontimeout: () => reject(new Error('请求超时'))
                 });
             });
         },
@@ -407,6 +411,7 @@
                     },
                     responseType: 'json',
                     withCredentials: true,
+                    timeout: CONFIG.REQUEST_TIMEOUT,
                     onload: res => {
                         if (res.status === 200) {
                             resolve(res.response);
@@ -414,7 +419,8 @@
                             reject(res);
                         }
                     },
-                    onerror: err => reject(err)
+                    onerror: err => reject(err),
+                    ontimeout: () => reject(new Error('请求超时'))
                 });
             });
         },
@@ -438,70 +444,88 @@
             }
         },
 
-        // 递归获取文件夹内所有文件
+        // 递归获取文件夹内所有文件（子文件夹按批次并发扫描，提升速度）
         getAllFilesInFolder: async (fid, folderName = '', depth = 0, onProgress = null) => {
             const allFiles = [];
             const L = State.getLang();
+            const warnings = new Set();
+            const joinPath = (base, name) => base ? `${base}/${name}` : name;
 
-            if (depth >= CONFIG.FOLDER_MAX_DEPTH) {
-                Utils.log('达到最大递归深度:', depth);
-                return { files: allFiles, warning: 'depth' };
-            }
+            const scanDir = async (dirFid, path, curDepth) => {
+                if (curDepth >= CONFIG.FOLDER_MAX_DEPTH) {
+                    Utils.log('达到最大递归深度:', curDepth);
+                    warnings.add('depth');
+                    return;
+                }
 
-            let page = 1;
-            let hasMore = true;
-            let warning = null;
+                const pendingDirs = [];
+                let page = 1;
+                let hasMore = true;
 
-            while (hasMore && allFiles.length < CONFIG.FOLDER_MAX_FILES) {
-                const result = await Utils.getFolderContents(fid, page, 100);
+                while (hasMore && allFiles.length < CONFIG.FOLDER_MAX_FILES) {
+                    const result = await Utils.getFolderContents(dirFid, page, 100);
 
-                for (const item of result.list) {
-                    if (allFiles.length >= CONFIG.FOLDER_MAX_FILES) {
-                        warning = 'count';
-                        break;
+                    for (const item of result.list) {
+                        if (allFiles.length >= CONFIG.FOLDER_MAX_FILES) {
+                            warnings.add('count');
+                            break;
+                        }
+
+                        const isDir = item.dir === true || item.is_dir === true ||
+                                      item.file_type === 0 || item.obj_category === 'folder';
+
+                        if (isDir) {
+                            // 先收集子文件夹，稍后并发处理
+                            pendingDirs.push({ fid: item.fid, name: item.file_name });
+                        } else {
+                            // 添加文件，保留文件夹路径
+                            allFiles.push({
+                                fid: item.fid,
+                                name: item.file_name,
+                                file_name: item.file_name,
+                                size: item.size || 0,
+                                isDir: false,
+                                folderPath: path,
+                                fullPath: joinPath(path, item.file_name)
+                            });
+                        }
                     }
 
-                    const isDir = item.dir === true || item.is_dir === true ||
-                                  item.file_type === 0 || item.obj_category === 'folder';
+                    hasMore = result.hasMore && allFiles.length < CONFIG.FOLDER_MAX_FILES;
+                    page++;
+                }
 
-                    if (isDir) {
-                        // 递归获取子文件夹
-                        const subPath = folderName ? `${folderName}/${item.file_name}` : item.file_name;
+                // 并发扫描子文件夹
+                while (pendingDirs.length > 0 && allFiles.length < CONFIG.FOLDER_MAX_FILES) {
+                    const batch = pendingDirs.splice(0, CONFIG.SCAN_CONCURRENCY);
+                    await Promise.all(batch.map(dir => {
+                        const subPath = joinPath(path, dir.name);
                         if (onProgress) {
                             onProgress(`${L.scanningFolder} ${subPath}`);
                         }
-                        const subResult = await Utils.getAllFilesInFolder(
-                            item.fid,
-                            subPath,
-                            depth + 1,
-                            onProgress
-                        );
-                        allFiles.push(...subResult.files);
-                        if (subResult.warning) warning = subResult.warning;
-                    } else {
-                        // 添加文件，保留文件夹路径
-                        allFiles.push({
-                            fid: item.fid,
-                            name: item.file_name,
-                            file_name: item.file_name,
-                            size: item.size || 0,
-                            isDir: false,
-                            folderPath: folderName,
-                            fullPath: folderName ? `${folderName}/${item.file_name}` : item.file_name
-                        });
-                    }
+                        return scanDir(dir.fid, subPath, curDepth + 1);
+                    }));
                 }
+            };
 
-                hasMore = result.hasMore && allFiles.length < CONFIG.FOLDER_MAX_FILES;
-                page++;
-            }
+            await scanDir(fid, folderName, depth);
 
-            return { files: allFiles, warning };
+            return {
+                files: allFiles,
+                warning: warnings.has('count') ? 'count' : (warnings.has('depth') ? 'depth' : null)
+            };
+        },
+
+        // HTML 转义，防止文件名等不可信内容注入 XSS
+        escapeHtml: (str) => {
+            return String(str ?? '').replace(/[&<>"']/g, c => ({
+                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+            })[c]);
         },
 
         formatSize: (bytes) => {
-            if (bytes === 0) return '0 B';
-            const k = 1024, i = Math.floor(Math.log(bytes) / Math.log(k));
+            if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+            const k = 1024, i = Math.min(Math.floor(Math.log(bytes) / Math.log(k)), 4);
             return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + ['B', 'KB', 'MB', 'GB', 'TB'][i];
         },
 
@@ -543,27 +567,22 @@
             return files.map(f => f.download_url).join('\n');
         },
 
-        generateAria2Commands: (files) => {
-            return files.map(f => {
-                const ua = CONFIG.UA;
-                // 如果有文件夹路径，使用完整路径
-                const outputPath = f.fullPath || f.file_name;
-                // 如果有子目录，先创建目录
-                const dirCmd = f.folderPath ? `mkdir -p "${f.folderPath}" && ` : '';
-                return `${dirCmd}aria2c -c -x 16 -s 16 "${f.download_url}" -o "${outputPath}" -U "${ua}" --header="Cookie: ${document.cookie}"`;
-            }).join('\n\n');
+        generateAria2Command: (f) => {
+            // aria2c 的 -o 不允许包含路径分隔符，目录需通过 --dir 指定
+            const fileName = (f.fullPath || f.file_name).split('/').pop();
+            const dirArg = f.folderPath ? ` --dir="${f.folderPath}"` : '';
+            return `aria2c -c -x 16 -s 16 "${f.download_url}"${dirArg} -o "${fileName}" -U "${CONFIG.UA}" --header="Cookie: ${document.cookie}"`;
         },
 
-        generateCurlCommands: (files) => {
-            return files.map(f => {
-                const ua = CONFIG.UA;
-                // 如果有文件夹路径，使用完整路径
-                const outputPath = f.fullPath || f.file_name;
-                // 如果有子目录，先创建目录
-                const dirCmd = f.folderPath ? `mkdir -p "${f.folderPath}" && ` : '';
-                return `${dirCmd}curl -L -C - "${f.download_url}" -o "${outputPath}" -A "${ua}" -b "${document.cookie}"`;
-            }).join('\n\n');
+        generateCurlCommand: (f) => {
+            const outputPath = f.fullPath || f.file_name;
+            const dirCmd = f.folderPath ? `mkdir -p "${f.folderPath}" && ` : '';
+            return `${dirCmd}curl -L -C - "${f.download_url}" -o "${outputPath}" -A "${CONFIG.UA}" -b "${document.cookie}"`;
         },
+
+        generateAria2Commands: (files) => files.map(Utils.generateAria2Command).join('\n\n'),
+
+        generateCurlCommands: (files) => files.map(Utils.generateCurlCommand).join('\n\n'),
 
         toast: (msg, type = 'success') => {
             const existingToast = document.querySelector('.weiruan-toast');
@@ -627,45 +646,7 @@
                     }
                 }
 
-                // 方法2: 从 React 根节点获取状态
-                const rootEl = document.getElementById('root') || document.getElementById('app');
-                if (rootEl) {
-                    const fiberKey = Object.keys(rootEl).find(k =>
-                        k.startsWith('__reactContainer$') ||
-                        k.startsWith('__reactFiber$')
-                    );
-
-                    if (fiberKey) {
-                        let fiber = rootEl[fiberKey];
-                        let attempts = 0;
-
-                        while (fiber && attempts < 50) {
-                            const state = fiber.memoizedState;
-
-                            // 查找包含选中文件信息的状态
-                            if (state?.memoizedState?.selectedKeys ||
-                                state?.memoizedState?.selectedRowKeys ||
-                                state?.memoizedState?.checkedKeys) {
-                                Utils.log('找到选中状态:', state.memoizedState);
-                            }
-
-                            // 查找文件列表状态
-                            if (state?.memoizedState?.fileList ||
-                                state?.memoizedState?.dataSource ||
-                                state?.memoizedState?.list) {
-                                const fileList = state.memoizedState.fileList ||
-                                                state.memoizedState.dataSource ||
-                                                state.memoizedState.list;
-                                Utils.log('找到文件列表:', fileList?.length);
-                            }
-
-                            fiber = fiber.child || fiber.sibling || fiber.return;
-                            attempts++;
-                        }
-                    }
-                }
-
-                // 方法3: 从全局变量获取
+                // 方法2: 从全局变量获取
                 const possibleVars = ['__INITIAL_STATE__', '__DATA__', '__APP_DATA__', 'pageData', 'appData'];
                 for (const varName of possibleVars) {
                     if (win[varName]) {
@@ -677,7 +658,7 @@
                     }
                 }
 
-                // 方法4: 尝试从表格组件获取（Ant Design Table）
+                // 方法3: 尝试从表格组件获取（Ant Design Table）
                 const tableWrapper = document.querySelector('.ant-table-wrapper, [class*="table-wrapper"]');
                 if (tableWrapper) {
                     const tableKey = Object.keys(tableWrapper).find(k =>
@@ -1007,8 +988,8 @@
 
             try {
                 let files = App.getSelectedFiles();
-                console.log('[威软夸克助手] 找到的原始文件:', files);
-                console.log('[威软夸克助手] 文件详情:', files.map(f => ({name: f.name, isDir: f.isDir, fid: f.fid})));
+                Utils.log('找到的原始文件:', files);
+                Utils.log('文件详情:', files.map(f => ({name: f.name, isDir: f.isDir, fid: f.fid})));
 
                 // 分离文件和文件夹
                 const folders = files.filter(f => f.isDir);
@@ -1050,7 +1031,7 @@
                         Utils.toast(L.folderTooMany, 'info');
                     }
 
-                    console.log(`[威软夸克助手] 展开文件夹后共 ${regularFiles.length} 个文件`);
+                    Utils.log('展开文件夹后共', regularFiles.length, '个文件');
                 }
 
                 files = regularFiles;
@@ -1078,24 +1059,24 @@
 
                 let res;
                 const isShare = Utils.isSharePage();
-                console.log('[威软夸克助手] 页面类型:', isShare ? '分享页面' : '个人网盘');
-                console.log('[威软夸克助手] 准备请求API, fids:', files.map(f => f.fid));
+                Utils.log('页面类型:', isShare ? '分享页面' : '个人网盘');
+                Utils.log('准备请求API, fids:', files.map(f => f.fid));
 
                 if (isShare) {
                     // 分享页面处理
                     const { pwdId, stoken } = Utils.getShareParams();
-                    console.log('[威软夸克助手] 分享信息:', { pwdId, hasStoken: !!stoken });
+                    Utils.log('分享信息:', { pwdId, hasStoken: !!stoken });
 
                     // 方法1: 先尝试标准下载API（如果用户已登录可能直接可用）
-                    console.log('[威软夸克助手] 尝试标准API...');
+                    Utils.log('尝试标准API...');
                     res = await Utils.post(CONFIG.API, { fids: files.map(f => f.fid) });
-                    console.log('[威软夸克助手] 标准API返回:', res);
+                    Utils.log('标准API返回:', res);
 
                     // 方法2: 如果标准API失败，检查文件是否已有下载链接
                     if (!res || res.code !== 0 || !res.data || res.data.length === 0) {
-                        console.log('[威软夸克助手] 标准API未返回数据，检查文件自带的下载链接...');
+                        Utils.log('标准API未返回数据，检查文件自带的下载链接...');
                         const filesWithUrl = files.filter(f => f.download_url);
-                        console.log('[威软夸克助手] 已有下载链接的文件数:', filesWithUrl.length);
+                        Utils.log('已有下载链接的文件数:', filesWithUrl.length);
 
                         if (filesWithUrl.length > 0) {
                             res = {
@@ -1118,7 +1099,7 @@
                 } else {
                     // 个人网盘处理
                     res = await Utils.post(CONFIG.API, { fids: files.map(f => f.fid) });
-                    console.log('[威软夸克助手] API返回:', res);
+                    Utils.log('API返回:', res);
                 }
 
                 if (res && res.code === 0 && res.data && res.data.length > 0) {
@@ -1165,6 +1146,10 @@
         },
 
         bindShortcuts: () => {
+            // 防止 SPA 路由切换后重复绑定快捷键
+            if (App._shortcutsBound) return;
+            App._shortcutsBound = true;
+
             document.addEventListener('keydown', (e) => {
                 // Ctrl+D 快速下载
                 if (e.ctrlKey && e.key === 'd') {
@@ -1183,6 +1168,10 @@
     // ==================== 界面 ====================
     const UI = {
         injectStyles: () => {
+            // 防止 SPA 路由切换后重复注入样式
+            if (UI._stylesInjected) return;
+            UI._stylesInjected = true;
+
             GM_addStyle(`
                 @keyframes weiruan-toast-in {
                     from { opacity: 0; transform: translate(-50%, -20px); }
@@ -1687,6 +1676,11 @@
                     to { transform: rotate(360deg); }
                 }
 
+                @keyframes weiruan-orbit-reverse {
+                    from { transform: rotate(0deg); }
+                    to { transform: rotate(-360deg); }
+                }
+
                 @keyframes weiruan-float {
                     0%, 100% { transform: translateY(0); }
                     50% { transform: translateY(-10px); }
@@ -1863,21 +1857,31 @@
                     transform: translate(-50%, -50%);
                 }
 
+                /* 轨道臂负责公转，行星本体反向自转保持图标朝向 */
+                .weiruan-starmap-orbit-arm {
+                    position: absolute;
+                    top: 50%;
+                    left: 50%;
+                    width: 0;
+                    height: 0;
+                    animation: weiruan-orbit var(--orbit-duration, 20s) linear infinite;
+                    pointer-events: none;
+                }
+
                 .weiruan-starmap-planet {
                     position: absolute;
                     border-radius: 50%;
                     cursor: pointer;
-                    transition: transform 0.3s, box-shadow 0.3s;
                     display: flex;
                     align-items: center;
                     justify-content: center;
                     font-size: var(--planet-font-size, 16px);
-                    animation: weiruan-orbit var(--orbit-duration, 20s) linear infinite;
-                    transform-origin: center center;
+                    animation: weiruan-orbit-reverse var(--orbit-duration, 20s) linear infinite;
+                    pointer-events: auto;
+                    z-index: 10;
                 }
 
                 .weiruan-starmap-planet:hover {
-                    transform: scale(1.3);
                     z-index: 100;
                 }
 
@@ -1890,6 +1894,11 @@
                     justify-content: center;
                     background: var(--planet-bg);
                     box-shadow: 0 0 15px var(--planet-glow), inset -5px -5px 15px rgba(0,0,0,0.3);
+                    transition: transform 0.3s;
+                }
+
+                .weiruan-starmap-planet:hover .weiruan-starmap-planet-inner {
+                    transform: scale(1.3);
                 }
 
                 .weiruan-starmap-planet.video { --planet-bg: linear-gradient(135deg, #667eea, #764ba2); --planet-glow: rgba(102, 126, 234, 0.6); }
@@ -2100,7 +2109,7 @@
                     if (CONFIG.DEBUG) {
                         // 输出详细的页面分析
                         console.log('==========================================');
-                        console.log('[威软夸克助手] 调试信息 v' + CONFIG.VERSION);
+                        Utils.log('调试信息 v' + CONFIG.VERSION);
                         console.log('==========================================');
                         console.log('页面类型:', Utils.isSharePage() ? '分享页面' : '个人网盘');
                         console.log('URL:', location.href);
@@ -2151,20 +2160,24 @@
             const aria2Commands = Utils.generateAria2Commands(data);
             const curlCommands = Utils.generateCurlCommands(data);
 
-            const fileListHTML = data.map((f, index) => {
+            const fileListHTML = data.length === 0
+                ? `<div class="weiruan-empty"><div class="weiruan-empty-icon">📂</div>${L.noFiles}</div>`
+                : data.map((f, index) => {
                 const icon = Utils.getFileIcon(f.file_name);
-                const safeUrl = f.download_url.replace(/"/g, '&quot;');
+                const safeUrl = Utils.escapeHtml(f.download_url);
+                const safeName = Utils.escapeHtml(f.file_name);
+                const safeTitle = Utils.escapeHtml(f.fullPath || f.file_name);
                 // 显示文件夹路径
                 const folderPathHTML = f.folderPath
-                    ? `<span style="color:var(--weiruan-text-secondary);font-size:11px;margin-left:4px;">📁 ${f.folderPath}/</span>`
+                    ? `<span style="color:var(--weiruan-text-secondary);font-size:11px;margin-left:4px;">📁 ${Utils.escapeHtml(f.folderPath)}/</span>`
                     : '';
 
                 return `
                 <div class="weiruan-file-item" data-type="${Utils.getFileType(f.file_name)}">
                     <div class="weiruan-file-info">
-                        <div class="weiruan-file-name" title="${f.fullPath || f.file_name}">
+                        <div class="weiruan-file-name" title="${safeTitle}">
                             <span>${icon}</span>
-                            <span>${f.file_name}</span>
+                            <span>${safeName}</span>
                             ${folderPathHTML}
                         </div>
                         <div class="weiruan-file-meta">${Utils.formatSize(f.size)}</div>
@@ -2180,7 +2193,7 @@
             const historyHTML = State.history.length > 0
                 ? State.history.slice(0, 20).map(h => `
                     <div class="weiruan-history-item">
-                        <span class="weiruan-history-name" title="${h.name}">${Utils.getFileIcon(h.name)} ${h.name}</span>
+                        <span class="weiruan-history-name" title="${Utils.escapeHtml(h.name)}">${Utils.getFileIcon(h.name)} ${Utils.escapeHtml(h.name)}</span>
                         <span class="weiruan-history-meta">${Utils.formatSize(h.size)} · ${Utils.formatDate(h.time)}</span>
                     </div>
                 `).join('')
@@ -2191,13 +2204,13 @@
                 <div class="weiruan-modal-header">
                     <h3 class="weiruan-modal-title">
                         <span>🎉</span>
-                        <span>${L.success} (${data.length} ${L.files})</span>
+                        <span>${data.length > 0 ? `${L.success} (${data.length} ${L.files})` : L.title}</span>
                     </h3>
-                    <span class="weiruan-modal-close" onclick="document.getElementById('weiruan-modal').remove()">&times;</span>
+                    <span class="weiruan-modal-close" id="weiruan-modal-close">&times;</span>
                 </div>
 
                 <div class="weiruan-tabs">
-                    <button class="weiruan-tab active" data-tab="files">📁 ${L.files}</button>
+                    <button class="weiruan-tab active" data-tab="files">📁 ${L.filesTab}</button>
                     <button class="weiruan-tab" data-tab="history">📜 ${L.history}</button>
                     <button class="weiruan-tab" data-tab="settings">⚙️ ${L.settings}</button>
                 </div>
@@ -2280,6 +2293,11 @@
         bindModalEvents: (modal, data, allLinks, aria2Commands, curlCommands) => {
             const L = State.getLang();
 
+            // 关闭按钮（绑定事件而非内联 onclick，兼容页面 CSP）
+            modal.querySelector('#weiruan-modal-close')?.addEventListener('click', () => {
+                modal.remove();
+            });
+
             // Tab切换
             modal.querySelectorAll('.weiruan-tab').forEach(tab => {
                 tab.addEventListener('click', (e) => {
@@ -2313,8 +2331,7 @@
                 btn.addEventListener('click', (e) => {
                     const index = parseInt(e.target.getAttribute('data-index'));
                     const f = data[index];
-                    const curl = `curl -L -C - "${f.download_url}" -o "${f.file_name}" -A "${CONFIG.UA}" -b "${document.cookie}"`;
-                    GM_setClipboard(curl);
+                    GM_setClipboard(Utils.generateCurlCommand(f));
                     Utils.toast(`✅ cURL ${L.copied}`);
                 });
             });
@@ -2323,8 +2340,7 @@
                 btn.addEventListener('click', (e) => {
                     const index = parseInt(e.target.getAttribute('data-index'));
                     const f = data[index];
-                    const aria2 = `aria2c -c -x 16 -s 16 "${f.download_url}" -o "${f.file_name}" -U "${CONFIG.UA}" --header="Cookie: ${document.cookie}"`;
-                    GM_setClipboard(aria2);
+                    GM_setClipboard(Utils.generateAria2Command(f));
                     Utils.toast(`✅ aria2 ${L.copied}`);
                 });
             });
@@ -2439,7 +2455,7 @@
             // 最近下载
             const recentHTML = history.slice(0, 5).map(h => `
                 <div class="weiruan-starmap-recent-item">
-                    <div class="weiruan-starmap-recent-name" title="${h.name}">${Utils.getFileIcon(h.name)} ${h.name}</div>
+                    <div class="weiruan-starmap-recent-name" title="${Utils.escapeHtml(h.name)}">${Utils.getFileIcon(h.name)} ${Utils.escapeHtml(h.name)}</div>
                     <div class="weiruan-starmap-recent-meta">${Utils.formatSize(h.size)} · ${Utils.formatDate(h.time)}</div>
                 </div>
             `).join('');
@@ -2508,24 +2524,24 @@
                 UI.generatePlanets(history);
             }
 
-            // 绑定事件
-            document.getElementById('weiruan-starmap-close').addEventListener('click', () => {
+            // 绑定事件（统一清理，避免监听器泄漏）
+            const escHandler = (e) => {
+                if (e.key === 'Escape') cleanupStarMap();
+            };
+            const cleanupStarMap = () => {
+                document.removeEventListener('keydown', escHandler);
+                UI.hidePlanetTooltip();
                 overlay.remove();
-            });
+            };
+
+            document.getElementById('weiruan-starmap-close').addEventListener('click', cleanupStarMap);
 
             overlay.addEventListener('click', (e) => {
                 if (e.target === overlay) {
-                    overlay.remove();
+                    cleanupStarMap();
                 }
             });
 
-            // ESC 关闭
-            const escHandler = (e) => {
-                if (e.key === 'Escape') {
-                    overlay.remove();
-                    document.removeEventListener('keydown', escHandler);
-                }
-            };
             document.addEventListener('keydown', escHandler);
         },
 
@@ -2573,21 +2589,30 @@
                 // 计算动画时长（外层轨道更慢）
                 const orbitDuration = 30 + orbitIndex * 15;
 
+                // 用轨道臂承载公转动画，避免 keyframes 覆盖定位用的 transform
+                // （原实现中所有行星会被动画拉回中心点堆叠）
+                const arm = document.createElement('div');
+                arm.className = 'weiruan-starmap-orbit-arm';
+                const phaseDelay = -((angleOffset / 360) * orbitDuration);
+                arm.style.cssText = `
+                    --orbit-duration: ${orbitDuration}s;
+                    animation-delay: ${phaseDelay}s;
+                `;
+
                 const planet = document.createElement('div');
                 planet.className = `weiruan-starmap-planet ${type}`;
                 planet.style.cssText = `
                     width: ${planetSize}px;
                     height: ${planetSize}px;
                     --planet-font-size: ${Math.max(12, planetSize * 0.5)}px;
-                    --orbit-duration: ${orbitDuration}s;
-                    left: ${centerX}px;
-                    top: ${centerY}px;
+                    left: ${orbitRadius}px;
+                    top: -${planetSize / 2}px;
                     margin-left: -${planetSize / 2}px;
-                    margin-top: -${planetSize / 2}px;
-                    transform: rotate(${angleOffset}deg) translateX(${orbitRadius}px) rotate(-${angleOffset}deg);
+                    animation-delay: ${phaseDelay}s;
                 `;
 
                 planet.innerHTML = `<div class="weiruan-starmap-planet-inner">${icon}</div>`;
+                arm.appendChild(planet);
 
                 // 添加悬停提示
                 planet.addEventListener('mouseenter', (e) => {
@@ -2602,7 +2627,7 @@
                     UI.hidePlanetTooltip();
                 });
 
-                galaxy.appendChild(planet);
+                galaxy.appendChild(arm);
             });
         },
 
@@ -2617,7 +2642,7 @@
 
             const L = State.getLang();
             tooltip.innerHTML = `
-                <div class="weiruan-starmap-tooltip-name">${Utils.getFileIcon(file.name)} ${file.name}</div>
+                <div class="weiruan-starmap-tooltip-name">${Utils.getFileIcon(file.name)} ${Utils.escapeHtml(file.name)}</div>
                 <div class="weiruan-starmap-tooltip-meta">
                     <span>📦 ${Utils.formatSize(file.size)}</span>
                     <span>📅 ${Utils.formatDate(file.time)}</span>
@@ -2657,15 +2682,15 @@
         App.init();
         console.log(`[威软夸克助手] v${CONFIG.VERSION} 已加载`);
 
-        // 监听URL变化（SPA应用）
+        // 监听URL变化（SPA应用，防抖避免高频 DOM 变动反复触发）
         let lastUrl = location.href;
-        new MutationObserver(() => {
-            const url = location.href;
-            if (url !== lastUrl) {
-                lastUrl = url;
-                setTimeout(App.init, 1000);
+        const checkUrlChange = Utils.debounce(() => {
+            if (location.href !== lastUrl) {
+                lastUrl = location.href;
+                App.init();
             }
-        }).observe(document, { subtree: true, childList: true });
+        }, 500);
+        new MutationObserver(checkUrlChange).observe(document, { subtree: true, childList: true });
 
         // 监听系统主题变化
         window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
@@ -2674,4 +2699,9 @@
             }
         });
     }, 1000);
+
+    // 测试导出钩子：仅在 Node 环境（单元测试）下生效，浏览器油猴环境不受影响
+    if (typeof module !== 'undefined' && module.exports) {
+        module.exports = { CONFIG, i18n, State, Utils, App, UI };
+    }
 })();
