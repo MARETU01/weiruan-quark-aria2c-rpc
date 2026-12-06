@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         威软夸克助手
 // @namespace    Weiruan-Quark-Helper
-// @version      1.2.0
-// @description  夸克网盘增强下载助手。支持批量下载、直链导出、aria2/IDM/cURL、下载历史、文件过滤、深色模式、快捷键操作。
+// @version      1.3.0
+// @description  夸克网盘增强下载助手。支持批量下载、直链导出、aria2 RPC、aria2/IDM/cURL、下载历史、文件过滤、深色模式、快捷键操作。
 // @author       威软科技
 // @license      MIT
 // @icon         https://pan.quark.cn/favicon.ico
@@ -15,6 +15,9 @@
 // @grant        unsafeWindow
 // @run-at       document-end
 // @connect      drive.quark.cn
+// @connect      127.0.0.1
+// @connect      localhost
+// @connect      *
 // @homepage     https://github.com/weiruankeji2025/weiruan-quark
 // @downloadURL https://update.greasyfork.org/scripts/562508/%E5%A8%81%E8%BD%AF%E5%A4%B8%E5%85%8B%E5%8A%A9%E6%89%8B.user.js
 // @updateURL https://update.greasyfork.org/scripts/562508/%E5%A8%81%E8%BD%AF%E5%A4%B8%E5%85%8B%E5%8A%A9%E6%89%8B.meta.js
@@ -33,12 +36,14 @@
         FOLDER_LIST_API: "https://drive.quark.cn/1/clouddrive/file/sort?pr=ucpro&fr=pc&uc_param_str=&pdir_fid=",
         UA: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/2.5.20 Chrome/100.0.4896.160 Electron/18.3.5.4-b478491100 Safari/537.36 Channel/pckk_other_ch",
         DEPTH: 25,
-        VERSION: "1.2.0",
+        VERSION: "1.3.0",
         DEBUG: false, // 调试模式
         HISTORY_MAX: 100,
         FOLDER_MAX_DEPTH: 5, // 文件夹递归最大深度
         FOLDER_MAX_FILES: 500, // 文件夹最大文件数
         REQUEST_TIMEOUT: 30000, // 网络请求超时（毫秒）
+        ARIA2_RPC_ENDPOINT: 'http://127.0.0.1:6800/jsonrpc',
+        ARIA2_RPC_BATCH_SIZE: 25,
         SCAN_CONCURRENCY: 4 // 文件夹并发扫描数
     };
 
@@ -56,6 +61,27 @@
             copied: '已复制到剪贴板',
             copyAll: '复制全部链接',
             copyAria2: '导出 aria2',
+            aria2Rpc: '推送 RPC',
+            aria2RpcAll: '推送全部到 aria2',
+            aria2RpcEndpoint: 'RPC 地址',
+            aria2RpcSecret: 'RPC 密钥（可选）',
+            aria2RpcSavedSecret: '已保存密钥，留空可保留',
+            aria2RpcClearSecret: '清除已保存的密钥',
+            aria2RpcHelp: '推送会将下载链接和网盘 Cookie 发送给配置的 aria2 服务。请使用自己信任的服务，远程连接宜使用 HTTPS。',
+            aria2RpcSave: '保存',
+            aria2RpcTest: '测试连接',
+            aria2RpcSaved: 'aria2 RPC 设置已保存',
+            aria2RpcConnected: (version) => `连接成功，aria2 ${version}`,
+            aria2RpcBadEndpoint: '请输入完整的 HTTP 或 HTTPS RPC 地址',
+            aria2RpcNetwork: '无法连接 aria2，请检查服务、RPC 地址和脚本管理器的连接权限',
+            aria2RpcTimeout: 'aria2 响应超时，请先检查任务列表再重试',
+            aria2RpcBadResponse: 'aria2 返回了无效的 RPC 响应',
+            aria2RpcUnauthorized: 'aria2 拒绝授权，请检查 RPC 密钥',
+            aria2RpcRejected: (code) => `aria2 拒绝了请求（RPC 错误 ${code}）`,
+            aria2RpcBadFile: '下载链接或文件路径无效',
+            aria2RpcSending: '正在推送…',
+            aria2RpcQueued: '已推送',
+            aria2RpcResult: (queued, total) => `已推送 ${queued}/${total} 个文件到 aria2`,
             copyCurl: '导出 cURL',
             download: '下载',
             fileName: '文件名',
@@ -122,6 +148,27 @@
             copied: 'Copied to clipboard',
             copyAll: 'Copy All Links',
             copyAria2: 'Export aria2',
+            aria2Rpc: 'Send via RPC',
+            aria2RpcAll: 'Send all to aria2',
+            aria2RpcEndpoint: 'RPC URL',
+            aria2RpcSecret: 'RPC secret (optional)',
+            aria2RpcSavedSecret: 'Secret saved. Leave blank to keep it.',
+            aria2RpcClearSecret: 'Clear saved secret',
+            aria2RpcHelp: 'Pushing sends download links and your drive cookies to the configured aria2 server. Use a server you trust and HTTPS for remote connections.',
+            aria2RpcSave: 'Save',
+            aria2RpcTest: 'Test connection',
+            aria2RpcSaved: 'aria2 RPC settings saved',
+            aria2RpcConnected: (version) => `Connected to aria2 ${version}`,
+            aria2RpcBadEndpoint: 'Enter a full HTTP or HTTPS RPC URL',
+            aria2RpcNetwork: 'Cannot reach aria2. Check the service, RPC URL and userscript manager permissions.',
+            aria2RpcTimeout: 'aria2 timed out. Check the download queue before retrying.',
+            aria2RpcBadResponse: 'aria2 returned an invalid RPC response',
+            aria2RpcUnauthorized: 'aria2 denied authorization. Check the RPC secret.',
+            aria2RpcRejected: (code) => `aria2 rejected the request (RPC error ${code})`,
+            aria2RpcBadFile: 'Invalid download link or file path',
+            aria2RpcSending: 'Sending…',
+            aria2RpcQueued: 'Queued',
+            aria2RpcResult: (queued, total) => `Queued ${queued}/${total} files in aria2`,
             copyCurl: 'Export cURL',
             download: 'Download',
             fileName: 'Filename',
@@ -183,6 +230,14 @@
         lang: GM_getValue('weiruan_lang', 'zh'),
         theme: GM_getValue('weiruan_theme', 'auto'),
         history: GM_getValue('weiruan_history', []),
+
+        getAria2Rpc() {
+            return GM_getValue('weiruan_aria2_rpc', { endpoint: CONFIG.ARIA2_RPC_ENDPOINT, secret: '' });
+        },
+
+        setAria2Rpc(settings) {
+            GM_setValue('weiruan_aria2_rpc', settings);
+        },
 
         getLang() {
             return i18n[this.lang] || i18n.zh;
@@ -619,6 +674,154 @@
                 if (timer) clearTimeout(timer);
                 timer = setTimeout(() => fn.apply(this, args), delay);
             };
+        }
+    };
+
+    // ==================== aria2 RPC ====================
+    const Aria2Rpc = {
+        normalizeEndpoint: (value) => {
+            const input = value.trim();
+            try {
+                const url = new URL(input);
+                if (/^https?:\/\//i.test(input) && !url.username && !url.password && !url.hash) {
+                    return url.href;
+                }
+            } catch {
+                // 使用统一的地址错误提示
+            }
+            throw new Error(State.getLang().aria2RpcBadEndpoint);
+        },
+
+        createCall: (secret, method, params = [], id = 0) => ({
+            jsonrpc: '2.0',
+            id,
+            method,
+            params: secret ? ['token:' + secret, ...params] : params
+        }),
+
+        errorMessage: (error) => {
+            const L = State.getLang();
+            if (/^unauthorized\b/i.test(error?.message ?? '')) return L.aria2RpcUnauthorized;
+            return Number.isInteger(error?.code) ? L.aria2RpcRejected(error.code) : L.aria2RpcBadResponse;
+        },
+
+        request: (endpoint, payload) => {
+            const L = State.getLang();
+            return new Promise((resolve, reject) => {
+                let request;
+                const fail = message => {
+                    clearTimeout(timer);
+                    reject(new Error(message));
+                };
+                // anonymous 模式下，部分浏览器不会执行 GM_xmlhttpRequest 的 timeout。
+                const timer = setTimeout(() => {
+                    fail(L.aria2RpcTimeout);
+                    request?.abort?.();
+                }, CONFIG.REQUEST_TIMEOUT);
+                try {
+                    request = GM_xmlhttpRequest({
+                        method: 'POST',
+                        url: endpoint,
+                        headers: { 'Content-Type': 'application/json' },
+                        data: JSON.stringify(payload),
+                        responseType: 'json',
+                        anonymous: true,
+                        redirect: 'error',
+                        onload: ({ status, response, finalUrl }) => {
+                            clearTimeout(timer);
+                            if (finalUrl && finalUrl !== endpoint) {
+                                fail(L.aria2RpcBadResponse);
+                            } else if (status === 401 || status === 403) {
+                                fail(L.aria2RpcUnauthorized);
+                            } else if (response?.jsonrpc === '2.0' && response.error) {
+                                fail(Aria2Rpc.errorMessage(response.error));
+                            } else if (status >= 200 && status < 300 &&
+                                       (Array.isArray(response) || response?.jsonrpc === '2.0')) {
+                                resolve(response);
+                            } else {
+                                fail(status >= 400 ? 'aria2 RPC HTTP ' + status : L.aria2RpcBadResponse);
+                            }
+                        },
+                        onerror: () => fail(L.aria2RpcNetwork),
+                        onabort: () => fail(L.aria2RpcNetwork),
+                        ontimeout: () => fail(L.aria2RpcTimeout)
+                    });
+                } catch {
+                    fail(L.aria2RpcNetwork);
+                }
+            });
+        },
+
+        call: async ({ endpoint, secret }, method) => {
+            const response = await Aria2Rpc.request(endpoint, Aria2Rpc.createCall(secret, method));
+            if (response.id !== 0 || !Object.hasOwn(response, 'result')) {
+                throw new Error(State.getLang().aria2RpcBadResponse);
+            }
+            return response.result;
+        },
+
+        addFiles: async (files, settings) => {
+            const L = State.getLang();
+            const cookie = document.cookie;
+            const isPathPart = part => typeof part === 'string' &&
+                /[^. ]/.test(part) && !/[\\/:\u0000-\u001f]/.test(part);
+            const downloads = [];
+            const queued = [];
+            let error = '';
+
+            files.forEach((file, id) => {
+                const { file_name: name, download_url: url } = file;
+                const folderPath = file.folderPath ?? '';
+                const folders = folderPath && typeof folderPath === 'string' ? folderPath.split('/') : [];
+                if (typeof url !== 'string' || !/^https?:\/\/[^\s]+$/i.test(url) ||
+                    !isPathPart(name) || typeof folderPath !== 'string' || !folders.every(isPathPart)) {
+                    error ||= L.aria2RpcBadFile;
+                    return;
+                }
+                const options = {
+                    out: name,
+                    'user-agent': CONFIG.UA,
+                    'continue': 'true',
+                    'max-connection-per-server': '16',
+                    split: '16'
+                };
+                if (cookie) options.header = ['Cookie: ' + cookie];
+                downloads.push({ id, url, options, folders });
+            });
+
+            if (downloads.some(download => download.folders.length > 0)) {
+                const globalOptions = await Aria2Rpc.call(settings, 'aria2.getGlobalOption');
+                const dir = globalOptions?.dir;
+                if (typeof dir !== 'string' || !dir) throw new Error(L.aria2RpcBadResponse);
+                const base = /[\\/]$/.test(dir) ? dir : dir + '/';
+                for (const { options, folders } of downloads) {
+                    if (folders.length > 0) options.dir = base + folders.join('/');
+                }
+            }
+
+            for (let offset = 0; offset < downloads.length; offset += CONFIG.ARIA2_RPC_BATCH_SIZE) {
+                const batch = downloads.slice(offset, offset + CONFIG.ARIA2_RPC_BATCH_SIZE);
+                const calls = batch.map(({ id, url, options }) =>
+                    Aria2Rpc.createCall(settings.secret, 'aria2.addUri', [[url], options], id));
+                try {
+                    const response = await Aria2Rpc.request(settings.endpoint, calls.length === 1 ? calls[0] : calls);
+                    const replies = Array.isArray(response) ? response : [response];
+                    const byId = new Map(replies.map(item => [item?.id, item]));
+                    for (const { id } of calls) {
+                        const item = byId.get(id);
+                        if (item?.jsonrpc === '2.0' && !item.error &&
+                            typeof item.result === 'string' && /^[a-f0-9]{16}$/i.test(item.result)) {
+                            queued.push(id);
+                        } else {
+                            error ||= Aria2Rpc.errorMessage(item?.error);
+                        }
+                    }
+                } catch (e) {
+                    error = e.message;
+                    break;
+                }
+            }
+            return { queued, error };
         }
     };
 
@@ -1389,6 +1592,7 @@
                 .weiruan-btn-group {
                     display: flex;
                     gap: 6px;
+                    flex-wrap: wrap;
                 }
 
                 .weiruan-action-btn {
@@ -1518,8 +1722,36 @@
                     color: white;
                 }
 
+                .weiruan-file-btn.rpc {
+                    background: #5364cc;
+                    color: white;
+                }
+
                 .weiruan-file-btn:hover {
                     transform: scale(1.05);
+                }
+
+                .weiruan-action-btn:disabled,
+                .weiruan-file-btn:disabled {
+                    opacity: 0.6;
+                    cursor: default;
+                    transform: none;
+                }
+
+                @media (max-width: 600px) {
+                    .weiruan-file-item {
+                        flex-wrap: wrap;
+                    }
+
+                    .weiruan-file-info {
+                        flex-basis: 100%;
+                        margin-right: 0;
+                    }
+
+                    .weiruan-file-actions {
+                        flex-wrap: wrap;
+                        max-width: 100%;
+                    }
                 }
 
                 /* Tab Styles */
@@ -1626,6 +1858,38 @@
                     color: var(--weiruan-text, #333);
                     font-size: 13px;
                     cursor: pointer;
+                }
+
+                .weiruan-rpc-settings {
+                    padding: 14px;
+                    margin: 12px 0 0;
+                    border: 1px solid var(--weiruan-border, #ddd);
+                    border-radius: 8px;
+                    color: var(--weiruan-text, #333);
+                }
+
+                .weiruan-rpc-field {
+                    display: grid;
+                    gap: 5px;
+                    margin-bottom: 10px;
+                    font-size: 14px;
+                }
+
+                .weiruan-rpc-field input {
+                    box-sizing: border-box;
+                    width: 100%;
+                    padding: 7px 10px;
+                    border: 1px solid var(--weiruan-border, #ddd);
+                    border-radius: 6px;
+                    background: var(--weiruan-bg, #fff);
+                    color: inherit;
+                }
+
+                .weiruan-rpc-hint {
+                    margin: 8px 0;
+                    color: var(--weiruan-text-secondary, #666);
+                    font-size: 13px;
+                    overflow-wrap: anywhere;
                 }
 
                 /* Filter Styles */
@@ -2186,6 +2450,7 @@
                         <a href="${safeUrl}" target="_blank" class="weiruan-file-btn idm">⬇️ IDM</a>
                         <button class="weiruan-file-btn curl" data-index="${index}">📋 cURL</button>
                         <button class="weiruan-file-btn aria2" data-index="${index}">🚀 aria2</button>
+                        <button type="button" class="weiruan-file-btn rpc" data-rpc-index="${index}">${L.aria2Rpc}</button>
                     </div>
                 </div>`;
             }).join('');
@@ -2237,6 +2502,7 @@
                             <button class="weiruan-action-btn primary" id="weiruan-copy-all">📦 ${L.copyAll}</button>
                             <button class="weiruan-action-btn success" id="weiruan-copy-aria2">🚀 ${L.copyAria2}</button>
                             <button class="weiruan-action-btn secondary" id="weiruan-copy-curl">📋 ${L.copyCurl}</button>
+                            ${data.length > 0 ? `<button type="button" class="weiruan-action-btn primary" id="weiruan-rpc-all">${L.aria2RpcAll}</button>` : ''}
                         </div>
                     </div>
                     <div class="weiruan-modal-body" id="weiruan-file-list">
@@ -2275,6 +2541,27 @@
                             <span class="weiruan-settings-label">⌨️ 快捷键</span>
                             <span style="color:var(--weiruan-text-secondary);font-size:13px;">Ctrl+D 下载 / Esc 关闭</span>
                         </div>
+                        <fieldset class="weiruan-rpc-settings">
+                            <legend>aria2 RPC</legend>
+                            <label class="weiruan-rpc-field">
+                                ${L.aria2RpcEndpoint}
+                                <input type="url" id="weiruan-rpc-endpoint" spellcheck="false">
+                            </label>
+                            <label class="weiruan-rpc-field">
+                                ${L.aria2RpcSecret}
+                                <input type="password" id="weiruan-rpc-secret" autocomplete="new-password">
+                            </label>
+                            <label id="weiruan-rpc-clear-row" hidden>
+                                <input type="checkbox" id="weiruan-rpc-clear-secret">
+                                ${L.aria2RpcClearSecret}
+                            </label>
+                            <p class="weiruan-rpc-hint">${L.aria2RpcHelp}</p>
+                            <div class="weiruan-btn-group">
+                                <button type="button" class="weiruan-action-btn primary" id="weiruan-rpc-save">${L.aria2RpcSave}</button>
+                                <button type="button" class="weiruan-action-btn secondary" id="weiruan-rpc-test">${L.aria2RpcTest}</button>
+                            </div>
+                            <p class="weiruan-rpc-hint" id="weiruan-rpc-status" role="status"></p>
+                        </fieldset>
                     </div>
                 </div>
 
@@ -2288,6 +2575,7 @@
 
             // 绑定事件
             UI.bindModalEvents(modal, data, allLinks, aria2Commands, curlCommands);
+            UI.bindAria2Rpc(modal, data);
         },
 
         bindModalEvents: (modal, data, allLinks, aria2Commands, curlCommands) => {
@@ -2383,6 +2671,110 @@
                     modal.remove();
                 }
             });
+        },
+
+        bindAria2Rpc: (modal, data) => {
+            const L = State.getLang();
+            const endpoint = modal.querySelector('#weiruan-rpc-endpoint');
+            const secret = modal.querySelector('#weiruan-rpc-secret');
+            const clearSecret = modal.querySelector('#weiruan-rpc-clear-secret');
+            const clearRow = modal.querySelector('#weiruan-rpc-clear-row');
+            const status = modal.querySelector('#weiruan-rpc-status');
+            const test = modal.querySelector('#weiruan-rpc-test');
+            const pushAll = modal.querySelector('#weiruan-rpc-all');
+            const pushButtons = [...modal.querySelectorAll('[data-rpc-index]')];
+            const queuedByEndpoint = new Map();
+            let sending = false;
+
+            const showSettings = ({ endpoint: url, secret: savedSecret }) => {
+                endpoint.value = url;
+                secret.value = '';
+                secret.placeholder = savedSecret ? L.aria2RpcSavedSecret : '';
+                clearSecret.checked = false;
+                clearRow.hidden = !savedSecret;
+            };
+
+            const readSettings = () => {
+                const saved = State.getAria2Rpc();
+                const url = Aria2Rpc.normalizeEndpoint(endpoint.value);
+                const previousSecret = url === saved.endpoint ? saved.secret : '';
+                return {
+                    endpoint: url,
+                    secret: clearSecret.checked ? '' : (secret.value || previousSecret)
+                };
+            };
+
+            const refreshButtons = () => {
+                const queued = queuedByEndpoint.get(State.getAria2Rpc().endpoint);
+                pushButtons.forEach((button, index) => {
+                    const done = queued?.has(index);
+                    button.disabled = sending || Boolean(done);
+                    button.textContent = done ? L.aria2RpcQueued : L.aria2Rpc;
+                });
+                if (pushAll) {
+                    const done = queued?.size === data.length;
+                    pushAll.disabled = sending || done;
+                    pushAll.textContent = sending ? L.aria2RpcSending : (done ? L.aria2RpcQueued : L.aria2RpcAll);
+                }
+            };
+
+            const push = async (event, indexes) => {
+                if (!event.isTrusted || sending) return;
+                const settings = State.getAria2Rpc();
+                if (!queuedByEndpoint.has(settings.endpoint)) queuedByEndpoint.set(settings.endpoint, new Set());
+                const queued = queuedByEndpoint.get(settings.endpoint);
+                const pending = indexes.filter(index => !queued.has(index));
+                if (pending.length === 0) return;
+
+                sending = true;
+                refreshButtons();
+                Utils.toast(L.aria2RpcSending, 'info');
+                try {
+                    const result = await Aria2Rpc.addFiles(pending.map(index => data[index]), settings);
+                    result.queued.forEach(index => queued.add(pending[index]));
+                    const summary = L.aria2RpcResult(result.queued.length, pending.length);
+                    Utils.toast(result.error ? summary + ' · ' + result.error : summary, result.error ? 'error' : 'success');
+                } catch (e) {
+                    Utils.toast(e.message, 'error');
+                } finally {
+                    sending = false;
+                    refreshButtons();
+                }
+            };
+
+            showSettings(State.getAria2Rpc());
+            modal.querySelector('#weiruan-rpc-save').addEventListener('click', event => {
+                if (!event.isTrusted) return;
+                try {
+                    const settings = readSettings();
+                    State.setAria2Rpc(settings);
+                    showSettings(settings);
+                    refreshButtons();
+                    status.textContent = L.aria2RpcSaved;
+                } catch (e) {
+                    status.textContent = e.message;
+                }
+            });
+
+            test.addEventListener('click', async event => {
+                if (!event.isTrusted) return;
+                test.disabled = true;
+                status.textContent = L.processing;
+                try {
+                    const { version } = await Aria2Rpc.call(readSettings(), 'aria2.getVersion') ?? {};
+                    if (typeof version !== 'string' || !version) throw new Error(L.aria2RpcBadResponse);
+                    status.textContent = L.aria2RpcConnected(version);
+                } catch (e) {
+                    status.textContent = e.message;
+                } finally {
+                    test.disabled = false;
+                }
+            });
+
+            pushButtons.forEach((button, index) => {
+                button.addEventListener('click', event => push(event, [index]));
+            });
+            pushAll?.addEventListener('click', event => push(event, data.map((_, index) => index)));
         },
 
         showHistoryWindow: () => {
@@ -2702,6 +3094,6 @@
 
     // 测试导出钩子：仅在 Node 环境（单元测试）下生效，浏览器油猴环境不受影响
     if (typeof module !== 'undefined' && module.exports) {
-        module.exports = { CONFIG, i18n, State, Utils, App, UI };
+        module.exports = { CONFIG, i18n, State, Utils, Aria2Rpc, App, UI };
     }
 })();
